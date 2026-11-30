@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from icalendar import Alarm, Calendar, Event
+from requests import Response
 
 import main
 
@@ -171,6 +172,24 @@ class ProcessingTests(unittest.TestCase):
             ("Umwzf Gr 1 B", "ćw sala 1"),
         )
 
+    def test_long_subject_prefix_with_group_suffix(self):
+        abbreviation = "Subject Clinical Practice Year Five Group One"
+        description = "ćw   sala 1, wejście od dziedzińca"
+        self.assertEqual(
+            main._split_summary(f"{abbreviation}pB  {description}", [abbreviation]),
+            (f"{abbreviation}pB", description),
+        )
+
+    def test_unknown_subject_preserves_fallback_spacing(self):
+        self.assertEqual(
+            main._split_summary("Unknown  subject Gr 1", []),
+            ("Unknown  subject Gr 1", ""),
+        )
+        self.assertEqual(
+            main._split_summary("Unknown  subject Gr 1  ćw   sala 1", ["Wm"]),
+            ("Unknown subject Gr 1", "ćw   sala 1"),
+        )
+
     def test_utc_timestamps_on_both_sides_of_dst(self):
         for date in ["2026-10-24", "2026-10-26"]:
             source = calendar_bytes("one", date=date)
@@ -192,7 +211,7 @@ class FetchAndPublicationTests(unittest.TestCase):
             response.iter_content.return_value = chunks
             request = MagicMock()
             request.return_value.__enter__.return_value = response
-            with patch.object(main.requests, "get", request), patch.object(
+            with patch.object(main._AwfSession, "get", request), patch.object(
                 main, "MAX_CALENDAR_BYTES", 5
             ):
                 if valid:
@@ -203,6 +222,18 @@ class FetchAndPublicationTests(unittest.TestCase):
                 self.assertFalse(request.call_args.kwargs["allow_redirects"])
                 self.assertTrue(request.call_args.kwargs["stream"])
                 self.assertEqual(request.call_args.kwargs["timeout"], main.HTTP_TIMEOUT)
+
+    def test_redirect_body_is_not_read(self):
+        response = Response()
+        response.status_code = 302
+        response.headers["Location"] = "/new-timetable"
+        response.raw = MagicMock()
+        with patch("requests.adapters.HTTPAdapter.send", return_value=response) as send:
+            with self.assertRaisesRegex(ValueError, "Unexpected AWF response status"):
+                main.fetch_awf_calendar()
+        send.assert_called_once()
+        response.raw.stream.assert_not_called()
+        response.raw.read.assert_not_called()
 
     def generate(self, snapshot):
         with patch.object(

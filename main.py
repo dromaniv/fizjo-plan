@@ -2,11 +2,12 @@
 # coding: utf-8
 
 from datetime import datetime, timedelta
+from itertools import islice
 from pathlib import Path
 import argparse
 import re
 import sys
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 import pytz
 import requests
@@ -104,9 +105,15 @@ def resolve_optional_selection_for_calendar(
     return tuple(sorted(set(global_optional_subjects)))
 
 
+class _AwfSession(requests.Session):
+    def resolve_redirects(self, *args: Any, **kwargs: Any) -> Iterator[requests.Response]:
+        # Requests can read the redirect body while preparing Response.next.
+        return iter(())
+
+
 def fetch_awf_calendar() -> bytes:
-    """Download AWF's full-year snapshot without following redirects."""
-    with requests.get(
+    """Download AWF's full-year snapshot without reading redirect bodies."""
+    with _AwfSession() as session, session.get(
         AWF_PLAN_URL,
         timeout=HTTP_TIMEOUT,
         stream=True,
@@ -193,9 +200,11 @@ def _split_summary(
     Token offsets preserve the original description even with repeated spaces.
     Unknown subjects retain the previous first-four-words fallback.
     """
-    tokens = list(re.finditer(r"\S+", summary))
     known = set(known_abbreviations)
-    for count in range(len(tokens), 0, -1):
+    # Include room for a group suffix and a fifth token to detect the fallback.
+    max_prefix_words = max((len(f"{abbr}pA".split()) for abbr in known), default=0)
+    tokens = list(islice(re.finditer(r"\S+", summary), max(5, max_prefix_words)))
+    for count in range(min(len(tokens), max_prefix_words), 0, -1):
         candidate = " ".join(token.group() for token in tokens[:count])
         base = GROUP_SUFFIX_RE.sub("", candidate)
         if candidate in known or base in known:
